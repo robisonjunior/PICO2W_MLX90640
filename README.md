@@ -4,6 +4,8 @@ Aplicação de imagem térmica embarcada desenvolvida em **MicroPython** para o 
 
 O sistema foi otimizado para operar sem erros de alocação de memória (`MemoryError`), com resiliência contra ruído no barramento $\text{I}^2\text{C}$ (`[Errno 5] EIO`), aceleração via **Viper** e paleta de cores calibrada no padrão visual do fabricante (**azul-escuro $\rightarrow$ azul-vivo $\rightarrow$ roxo/violeta $\rightarrow$ magenta $\rightarrow$ vermelho-vivo**).
 
+https://pt.aliexpress.com/item/1005013304853226.html?spm=a2g0o.order_list.order_list_main.5.3b21caa4kTx059&gatewayAdapt=glo2bra
+
 ---
 
 ## 1. Funcionalidades Principais
