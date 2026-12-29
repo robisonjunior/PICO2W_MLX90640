@@ -6,6 +6,8 @@ O sistema foi otimizado para operar sem erros de alocação de memória (`Memory
 
 https://pt.aliexpress.com/item/1005013304853226.html?spm=a2g0o.order_list.order_list_main.5.3b21caa4kTx059&gatewayAdapt=glo2bra
 
+https://pt.aliexpress.com/item/1005004740731799.html?spm=a2g0o.order_list.order_list_main.64.4335caa43FFdl8&gatewayAdapt=glo2bra
+
 ---
 
 ## 1. Funcionalidades Principais
