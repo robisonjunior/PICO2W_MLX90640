@@ -11,24 +11,19 @@ import time
 # ============================================================================
 # 1. Clock do RP2350 e periféricos da placa EP-0172
 # ============================================================================
-# Eleva o RP2350 (Raspberry Pi Pico 2 W) para 200 MHz para absorver a
-# interpolação bilinear, o filtro espacial e o envio SPI sem engasgos.
 freq(200_000_000)
 
-# Garante estado conhecido nos pinos de indicação da EP-0172:
-# GP12 é o LED RGB (mantido apagado para não vazar luz/ruído na bancada);
-# GP16 e GP17 são LEDs auxiliares de status.
+# Mantém LED RGB (GP12) desligado e inicializa LEDs auxiliares
 Pin(12, Pin.OUT, value=0)
 led_d1 = Pin(16, Pin.OUT, value=0)
 led_d2 = Pin(17, Pin.OUT, value=0)
 
-# Buzzer em PWM no GP13, iniciado em duty 0 (silêncio no boot).
 buzzer = PWM(Pin(13))
 buzzer.duty_u16(0)
 
 
 def bip(f=1900, ms=18):
-    """Emite um pulso curto no buzzer para feedback tátil/sonoro de toque."""
+    """Confirmação sonora curta para o toque no GT911."""
     buzzer.freq(f)
     buzzer.duty_u16(14000)
     time.sleep_ms(ms)
@@ -38,7 +33,6 @@ def bip(f=1900, ms=18):
 # ============================================================================
 # 2. Display ST7796S (SPI0) e Touch Capacitivo GT911 (I2C0)
 # ============================================================================
-# Barramento SPI0 a 60 MHz para o painel ST7796S (480x320 físicos).
 spi = SPI(
     0,
     baudrate=60_000_000,
@@ -50,8 +44,6 @@ spi = SPI(
 )
 tft = ST7796(spi, cs=Pin(5), dc=Pin(6), rst=Pin(7))
 
-# Sequência de reset do GT911 (TPRST=GP10, TPINT=GP11) para estabilizar
-# o endereço I2C antes do scan no I2C0 (GP8/GP9).
 tp_rst = Pin(10, Pin.OUT, value=0)
 tp_int = Pin(11, Pin.OUT, value=0)
 time.sleep_ms(50)
@@ -65,30 +57,27 @@ devs0 = i2c0.scan()
 GT911_ADDR = 0x5D if 0x5D in devs0 else (0x14 if 0x14 in devs0 else None)
 
 # ============================================================================
-# 3. Sensor Térmico MLX90640-BAB (I2C1 @ 400 kHz, endereço 0x33)
+# 3. Sensor Térmico MLX90640-BAB (I2C1 @ 400 kHz, emissividade 0.95)
 # ============================================================================
-# 400 kHz reduz [Errno 5] EIO em cabos jumper; 4 Hz mantém leitura estável
-# entre as subpáginas SP:0 e SP:1. Emissividade 0.98 favorece pele/roupa.
+# Mantém 400 kHz para evitar [Errno 5] EIO com jumpers; emissividade 0.95
+# igual à referência do fabricante[cite: 14, 24].
 i2c1 = I2C(1, sda=Pin(14), scl=Pin(15), freq=400_000)
-cam = MLX90640(i2c1, addr=0x33, emissivity=0.98)
+cam = MLX90640(i2c1, addr=0x33, emissivity=0.95)
 cam.definir_taxa_hz(4)
 gc.collect()
 
 # ============================================================================
-# 4. Framebuffer lógico (240x160 RGB565) -> físico (480x320) e paleta Ironbow
+# 4. Framebuffer 240x160 (RGB565) e Paleta Estilo Fabricante (256 níveis)
 # ============================================================================
 W, H = 240, 160
-buf = bytearray(W * H * 2)                          # 76,8 KB pré-alocados
+buf = bytearray(W * H * 2)
 fb = framebuf.FrameBuffer(buf, W, H, framebuf.RGB565)
-linha_320 = bytearray(320 * 2)                      # Buffer de linha para envio SPI
+linha_320 = bytearray(320 * 2)
 gc.collect()
 
 
 def rgb565_swapped(r, g, b):
-    """
-    Converte RGB888 para RGB565 com troca de bytes (byte-swap).
-    Manter o mesmo endianness na LUT e na UI evita o mosaico/glitch de cores.
-    """
+    """RGB888 -> RGB565 byte-swapped (mesmo endianness validado no ST7796S)."""
     r = 255 if r > 255 else (0 if r < 0 else r)
     g = 255 if g > 255 else (0 if g < 0 else g)
     b = 255 if b > 255 else (0 if b < 0 else b)
@@ -97,23 +86,20 @@ def rgb565_swapped(r, g, b):
 
 
 def _lerp(a, b, t):
-    """Interpolação linear simples entre dois escalares."""
     return a + (b - a) * t
 
 
-# Âncoras clássicas de câmera térmica (Ironbow): evitam verde puro no meio
-# para manter transição natural do fundo frio até os picos de pele/mão.
+# Gradiente alinhado à captura do fabricante:
+# azul-escuro -> azul-vivo -> roxo/violeta -> magenta -> vermelho-vivo[cite: 24]
 _ANCHORS = (
-    (0.00,   4,   0,  24),  # Quase preto/índigo (mais frio)
-    (0.18,  28,   8, 110),  # Azul índigo (fundo)
-    (0.38, 128,  14, 130),  # Roxo/violeta
-    (0.58, 215,  32,  48),  # Vermelho-magenta
-    (0.76, 255, 118,   0),  # Laranja (rosto/mão)
-    (0.90, 255, 215,  35),  # Amarelo quente
-    (1.00, 255, 252, 235),  # Branco quente (pico)
+    (0.00,   0,   0, 120),
+    (0.22,   0,  35, 255),
+    (0.45, 115,   0, 235),
+    (0.68, 225,   0, 155),
+    (0.88, 255,   0,  55),
+    (1.00, 255,  15,   0),
 )
 
-# Tabela de consulta (LUT) de 256 níveis pré-calculada no boot.
 LUT_LEN = 256
 PALETA = array.array("H", [0] * LUT_LEN)
 for i in range(LUT_LEN):
@@ -130,7 +116,6 @@ for i in range(LUT_LEN):
         int(_lerp(b0, b1, t)),
     )
 
-# Cores fixas da UI usando o mesmo rgb565_swapped da LUT.
 C_BG      = rgb565_swapped(10, 15, 25)
 C_BARRA   = rgb565_swapped(18, 26, 42)
 C_AZUL    = rgb565_swapped(35, 135, 255)
@@ -140,7 +125,6 @@ C_AMARELO = rgb565_swapped(255, 215, 45)
 C_VERM    = rgb565_swapped(220, 45, 55)
 C_BRANCO  = rgb565_swapped(245, 248, 252)
 
-# Ponteiros fixos passados às rotinas Viper (zero alocação no loop).
 PTR_FB    = uctypes.addressof(buf)
 PTR_LINHA = uctypes.addressof(linha_320)
 PTR_PAL   = uctypes.addressof(PALETA)
@@ -148,10 +132,6 @@ PTR_PAL   = uctypes.addressof(PALETA)
 
 @micropython.viper
 def extrair_coluna_rot180_2x(src_addr: int, dst_addr: int, col_x: int):
-    """
-    Lê uma coluna do framebuffer 240x160 rotacionada 180° e duplica cada
-    pixel na vertical (160 -> 320) dentro de `linha_320`.
-    """
     src: ptr16 = ptr16(src_addr)
     dst: ptr16 = ptr16(dst_addr)
     d_idx: int = 0
@@ -175,10 +155,6 @@ def preencher_blocos_viper(
     ch: int,
     oy: int,
 ):
-    """
-    Pinta diretamente no `buf` RGB565 os blocos (cw x ch) correspondentes à
-    grade interpolada (nx x ny), evitando milhares de chamadas `fb.fill_rect`.
-    """
     fb_p: ptr16 = ptr16(fb_addr)
     idx_p: ptr8 = ptr8(idx_addr)
     pal_p: ptr16 = ptr16(pal_addr)
@@ -203,7 +179,6 @@ def preencher_blocos_viper(
 
 
 def enviar_tela():
-    """Envia o quadro completo (480x320 físicos) ao ST7796S duplicando colunas."""
     tft.set_window(0, 0, 319, 479)
     tft.dc(1)
     tft.cs(0)
@@ -216,14 +191,13 @@ def enviar_tela():
 
 
 # ============================================================================
-# 5. Leitura do toque (GT911) e helpers de interface
+# 5. Toque GT911 e helpers de UI
 # ============================================================================
 ultimo_toque_ms = 0
 toque_ativo_ant = False
 
 
 def ler_toque_240x160():
-    """Lê o GT911, mapeia para 240x160 e aplica debounce de 150 ms."""
     global toque_ativo_ant, ultimo_toque_ms
     if not GT911_ADDR:
         return None
@@ -238,7 +212,6 @@ def ler_toque_240x160():
             tx = max(0, min(239, raw_y >> 1))
             ty = 159 - max(0, min(159, raw_x >> 1))
             pt = (tx, ty)
-        # Limpa o registrador de status do GT911 para liberar próximo evento.
         i2c0.writeto_mem(GT911_ADDR, 0x814E, b"\x00", addrsize=16)
 
         agora = time.ticks_ms()
@@ -253,14 +226,12 @@ def ler_toque_240x160():
 
 
 def em_caixa(pt, x, y, w, h):
-    """Retorna True se o toque (tx, ty) cair dentro do retângulo (x, y, w, h)."""
     if not pt:
         return False
     return (x <= pt[0] <= x + w) and (y <= pt[1] <= y + h)
 
 
 def botao_fino(x, y, w, h, rotulo, cor_fundo, cor_texto=C_BRANCO):
-    """Desenha um botão com contorno branco e texto centralizado."""
     fb.fill_rect(x, y, w, h, cor_fundo)
     fb.rect(x, y, w, h, C_BRANCO)
     tx = x + max(2, (w - len(rotulo) * 8) // 2)
@@ -269,23 +240,25 @@ def botao_fino(x, y, w, h, rotulo, cor_fundo, cor_texto=C_BRANCO):
 
 
 # ============================================================================
-# 6. Suavização espacial e interpolação bilinear (32x24 -> 80x64)
+# 6. Resolução interpolada: 32x24 -> 120x64 (240x128 em células 2x2 px)
 # ============================================================================
-# Grade 80x64 com células de 3x2 px ocupa 240x128 (entre as barras de 14 e 18 px).
-NX, NY = 80, 64
-CW, CH = 3, 2
+# Maior densidade horizontal/vertical para suavizar bordas mantendo o heap livre.
+NX, NY = 120, 64
+CW, CH = 2, 2
 OY = 14
 img_idx = bytearray(NX * NY)
 PTR_IDX = uctypes.addressof(img_idx)
 
-# Buffers pré-alocados para EMA temporal e suavização Gaussiana 3x3.
 frame_suave = array.array("f", [25.0] * 768)
 frame_filt = array.array("f", [25.0] * 768)
 ALPHA_EMA = 0.35
 
+# Se a silhueta sair espelhada em relação ao sensor, troque para True
+ESPELHAR_X = False
+
 
 def suavizar_32x24_gauss(src, dst):
-    """Aplica kernel Gaussiano 3x3 (peso 1/16) para reduzir degraus entre subpáginas."""
+    """Filtro Gaussiano 3x3 para aproximar a interpolação do software do fabricante."""
     for r in range(24):
         r0 = r - 1 if r > 0 else 0
         r2 = r + 1 if r < 23 else 23
@@ -295,19 +268,14 @@ def suavizar_32x24_gauss(src, dst):
         for c in range(32):
             c0 = c - 1 if c > 0 else 0
             c2 = c + 1 if c < 31 else 31
-            s = (
+            dst[row + c] = (
                 src[row0 + c0] + 2.0 * src[row0 + c] + src[row0 + c2]
                 + 2.0 * src[row + c0] + 4.0 * src[row + c] + 2.0 * src[row + c2]
                 + src[row2 + c0] + 2.0 * src[row2 + c] + src[row2 + c2]
             ) * (1.0 / 16.0)
-            dst[row + c] = s
 
 
 def interpolar_indices(frame, out_idx, nx, ny, t_min, inv_rng):
-    """
-    Faz interpolação bilinear da matriz 32x24 para (nx x ny) e já quantiza
-    cada valor para o índice da `PALETA` (0..LUT_LEN-1).
-    """
     esc_x = 31.0 / (nx - 1)
     esc_y = 23.0 / (ny - 1)
     max_i = LUT_LEN - 1
@@ -324,6 +292,9 @@ def interpolar_indices(frame, out_idx, nx, ny, t_min, inv_rng):
             x0 = int(gx)
             x1 = x0 + 1 if x0 < 31 else 31
             fx = gx - x0
+            if ESPELHAR_X:
+                x0 = 31 - x0
+                x1 = 31 - x1
 
             v00 = frame[row0 + x0]
             v10 = frame[row0 + x1]
@@ -343,24 +314,22 @@ def interpolar_indices(frame, out_idx, nx, ny, t_min, inv_rng):
 
 
 # ============================================================================
-# 7. Loop principal de captura, escala térmica e exibição
+# 7. Loop principal
 # ============================================================================
-modo_escala = 0  # 0 = ABS (dinâmico), 1 = REC (recorte), 2 = FIX (21..37 °C)
+modo_escala = 0  # 0 = ABS, 1 = REC, 2 = FIX
 NOMES_MODO = ("ABS", "REC", "FIX")
 t_log = 0
 iter_gc = 0
-t_min_filt = 21.0
-t_max_filt = 36.0
+t_min_filt = 19.0
+t_max_filt = 34.0
 erros_consecutivos = 0
 
 while True:
     agora = time.ticks_ms()
     pt = ler_toque_240x160()
 
-    # Alterna modo de escala térmica (ABS / REC / FIX).
     if pt and em_caixa(pt, 2, 142, 66, 17):
         modo_escala = (modo_escala + 1) % 3
-    # Recalibra a linha de base das subpáginas no driver MLX90640.
     elif pt and em_caixa(pt, 72, 142, 92, 17):
         cam.zerar_fundo()
         bip(2400, 30)
@@ -372,7 +341,6 @@ while True:
             erros_consecutivos = 0
             f = cam.frame
 
-            # Filtro temporal EMA + varredura de MIN/MAX sem alocar listas.
             t_min_val = f[0]
             t_max_val = f[0]
             for i in range(768):
@@ -386,36 +354,32 @@ while True:
             suavizar_32x24_gauss(frame_suave, frame_filt)
             t_ctr_val = frame_filt[384]
 
-            # Amortece os extremos para reduzir cintilação entre SP:0 e SP:1.
             t_min_filt = 0.80 * t_min_filt + 0.20 * t_min_val
             t_max_filt = 0.80 * t_max_filt + 0.20 * t_max_val
 
             if modo_escala == 0:
                 t_min = t_min_filt
-                t_max = max(t_min + 9.0, t_max_filt)
+                t_max = max(t_min + 10.0, t_max_filt)
             elif modo_escala == 1:
                 t_min = t_min_filt + 2.0
-                t_max = max(t_min + 9.0, t_max_filt)
+                t_max = max(t_min + 10.0, t_max_filt)
             else:
-                t_min = 21.0
-                t_max = 37.0
+                t_min = 18.5
+                t_max = 34.0
 
             inv_rng = (LUT_LEN - 1) / (t_max - t_min)
             interpolar_indices(frame_filt, img_idx, NX, NY, t_min, inv_rng)
             preencher_blocos_viper(PTR_FB, PTR_IDX, PTR_PAL, NX, NY, CW, CH, OY)
 
-            # Mira central de referência.
             fb.hline(115, 78, 11, C_BRANCO)
             fb.vline(120, 73, 11, C_BRANCO)
 
-            # Barra superior de telemetria.
             fb.fill_rect(0, 0, 240, 14, C_BARRA)
             fb.text("MAX:{:.1f}".format(t_max_val), 2, 3, C_VERM)
             fb.text("CTR:{:.1f}".format(t_ctr_val), 74, 3, C_CIANO)
             fb.text("MIN:{:.1f}".format(t_min_val), 146, 3, C_AMARELO)
             fb.text(NOMES_MODO[modo_escala], 214, 3, C_VERDE)
 
-            # Barra inferior de controles táteis.
             fb.fill_rect(0, 142, 240, 18, C_BARRA)
             botao_fino(2, 143, 66, 16, "MODO", C_AZUL)
             botao_fino(72, 143, 92, 16, "ZERAR FND", C_VERDE, C_BG)
@@ -424,7 +388,6 @@ while True:
             enviar_tela()
             led_d1.value(not led_d1.value())
 
-            # Log periódico no Shell do Thonny a cada 2 s.
             if time.ticks_diff(agora, t_log) >= 2000:
                 t_log = agora
                 print(
@@ -433,14 +396,12 @@ while True:
                     )
                 )
 
-        # Coleta de lixo periódica para manter o heap estável.
         iter_gc += 1
         if iter_gc >= 30:
             iter_gc = 0
             gc.collect()
 
     except Exception as e:
-        # Exibe falhas transitórias (ex.: EIO no I2C1) sem travar o loop.
         erros_consecutivos += 1
         gc.collect()
         fb.fill(C_BG)
